@@ -1,0 +1,764 @@
+// WAD viewer UI — Slint 1.15
+//
+// Layout:
+//   ┌─────────┬────────────────────────────────────┐
+//   │ Sidebar │  Content area (tab-switched)       │
+//   └─────────┴────────────────────────────────────┘
+
+import { ScrollView, ListView } from "std-widgets.slint";
+
+// ---------------------------------------------------------------------------
+// Shared data types
+// ---------------------------------------------------------------------------
+
+export enum Section {
+    Lumps,
+    Textures,
+    Sprites,
+    Flats,
+    Maps,
+}
+
+// One row in the lump directory table.
+export struct LumpRow {
+    index: int,
+    name: string,
+    size: int,
+    offset: int,
+}
+
+// One thumbnail item.
+export struct Thumbnail {
+    name: string,
+    image: image,
+    width: int,
+    height: int,
+    meta: string,
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar navigation button
+// ---------------------------------------------------------------------------
+component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+
+    background: active ? #3c5a8a : touch.has-hover ? #1e2d45 : transparent;
+    border-radius: 6px;
+    height: 40px;
+
+    animate background { duration: 80ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: label;
+            color: active ? #ffffff : #c8d0dc;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lump table row
+// ---------------------------------------------------------------------------
+component LumpTableRow inherits Rectangle {
+    in property <LumpRow> data;
+    in property <bool> even: false;
+
+    background: even ? #1e2430 : #232a38;
+    height: 22px;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: data.index;
+            color: #6e7a8a;
+            font-size: 11px;
+            width: 60px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: data.name;
+            color: #e8edf4;
+            font-size: 11px;
+            width: 120px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: data.size;
+            color: #a0b4c8;
+            font-size: 11px;
+            width: 100px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: "0x" + data.offset;
+            color: #6e7a8a;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Thumbnail card
+// ---------------------------------------------------------------------------
+component ThumbCard inherits Rectangle {
+    in property <string> label;
+    in property <image> thumb;
+    in property <int> img-width;
+    in property <int> img-height;
+    in property <string> meta: "";
+    callback clicked;
+
+    background: touch.has-hover ? #253248 : #1e2430;
+    border-radius: 6px;
+    width: 148px;
+    height: 168px;
+    animate background { duration: 80ms; }
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+
+        Rectangle {
+            border-radius: 4px;
+            vertical-stretch: 1;
+
+            Image {
+                source: thumb;
+                width: parent.width;
+                height: parent.height;
+                image-fit: contain;
+                image-rendering: pixelated;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: label;
+                color: #c8d0dc;
+                font-size: 11px;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+
+            if img-width > 0: Text {
+                text: img-width + "×" + img-height;
+                color: #617182;
+                font-size: 9px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Empty-state placeholder
+// ---------------------------------------------------------------------------
+component EmptyState inherits VerticalLayout {
+    in property <string> message: "No WAD loaded";
+
+    alignment: center;
+    spacing: 12px;
+
+    Text {
+        text: "📦";
+        font-size: 48px;
+        horizontal-alignment: center;
+        color: #2a3447;
+    }
+
+    Text {
+        text: message;
+        color: #4a5568;
+        font-size: 16px;
+        horizontal-alignment: center;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Section header
+// ---------------------------------------------------------------------------
+component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+
+    padding: 16px;
+    padding-bottom: 12px;
+    spacing: 12px;
+
+    Text {
+        text: title;
+        color: #e8edf4;
+        font-size: 18px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+
+    Text {
+        text: subtitle;
+        color: #617182;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reusable thumbnail grid section
+// ---------------------------------------------------------------------------
+component ThumbSection inherits VerticalLayout {
+    in property <string> section-title;
+    in property <string> empty-message;
+    in property <[Thumbnail]> items;
+    in property <string> item-label: "items";
+    callback item-clicked(Thumbnail);
+
+    // Card stride: 148px wide + 12px gap = 160px; 168px tall + 12px gap = 180px.
+    // Reserve 12px padding on each side (24px total) before dividing.
+    property <int> cols: max(1, (self.width - 24px) / 160px);
+
+    SectionHeader {
+        title: section-title;
+        subtitle: items.length > 0 ? (items.length + " " + item-label) : "";
+    }
+
+    if items.length == 0: EmptyState {
+        message: empty-message;
+    }
+
+    if items.length > 0: ScrollView {
+        vertical-stretch: 1;
+        viewport-height: (floor((items.length + cols - 1) / cols)) * 180px + 12px;
+
+        for item[i] in items: ThumbCard {
+            x: mod(i, cols) * 160px + 12px;
+            y: floor(i / cols) * 180px + 12px;
+            label: item.name;
+            thumb: item.image;
+            img-width: item.width;
+            img-height: item.height;
+            meta: item.meta;
+            clicked => {
+                root.item-clicked(item);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Main application window
+// ---------------------------------------------------------------------------
+export component WadViewWindow inherits Window {
+    title: "wadview";
+    background: #151c28;
+    min-width: 960px;
+    min-height: 600px;
+    preferred-width: 1200px;
+    preferred-height: 800px;
+
+    // ── Properties set from Rust ───────────────────────────────────────────
+    in property <string> wad-name: "";
+    in property <string> wad-kind: "";
+    in-out property <Section> current-section: Section.Lumps;
+
+    in property <[LumpRow]> lumps: [];
+    in property <[Thumbnail]> textures: [];
+    in property <[Thumbnail]> sprites: [];
+    in property <[Thumbnail]> flats: [];
+    in property <[Thumbnail]> maps: [];
+
+    in property <bool> loading: false;
+
+    // ── Detail overlay state ──────────────────────────────────────────────
+    in-out property <bool> detail-visible: false;
+    in-out property <Thumbnail> detail-item;
+
+    // ── Debug overlay ─────────────────────────────────────────────────────
+    in-out property <bool> dbg-visible: false;
+    in property <string> dbg-fps: "-- fps";
+    in property <string> dbg-mem: "-- MB";
+    in property <string> dbg-mode: "DEBUG";
+
+    // ── Callbacks ──────────────────────────────────────────────────────────
+    callback open-wad();
+    callback section-changed(Section);
+    callback toggle-debug();
+
+    // ── Root layout ────────────────────────────────────────────────────────
+    VerticalLayout {
+
+        HorizontalLayout {
+
+            // ── Sidebar ───────────────────────────────────────────────────────
+        Rectangle {
+                background: #0f141f;
+                width: 190px;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+
+                    Rectangle {
+                        height: 52px;
+                        Text {
+                            text: "wadview";
+                            color: #7aa2d4;
+                            font-size: 20px;
+                            font-weight: 700;
+                            x: 12px;
+                            y: 14px;
+                        }
+                    }
+
+                    if wad-name != "": Rectangle {
+                        background: #1a2234;
+                        border-radius: 6px;
+                        height: 56px;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 2px;
+                            Text {
+                                text: wad-name;
+                                color: #c8d0dc;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: wad-kind;
+                                color: #617182;
+                                font-size: 11px;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                    }
+
+                    NavButton {
+                        label: "Lumps";
+                        active: current-section == Section.Lumps;
+                        clicked => {
+                            current-section = Section.Lumps;
+                            section-changed(Section.Lumps);
+                        }
+                    }
+
+                    NavButton {
+                        label: "Textures";
+                        active: current-section == Section.Textures;
+                        clicked => {
+                            current-section = Section.Textures;
+                            section-changed(Section.Textures);
+                        }
+                    }
+
+                    NavButton {
+                        label: "Sprites & Patches";
+                        active: current-section == Section.Sprites;
+                        clicked => {
+                            current-section = Section.Sprites;
+                            section-changed(Section.Sprites);
+                        }
+                    }
+
+                    NavButton {
+                        label: "Flats";
+                        active: current-section == Section.Flats;
+                        clicked => {
+                            current-section = Section.Flats;
+                            section-changed(Section.Flats);
+                        }
+                    }
+
+                    NavButton {
+                        label: "Maps";
+                        active: current-section == Section.Maps;
+                        clicked => {
+                            current-section = Section.Maps;
+                            section-changed(Section.Maps);
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+
+                    // Debug toggle
+                Rectangle {
+                        background: transparent;
+                        height: 30px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                toggle-debug();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            Text {
+                                text: "⚙";
+                                color: #4a5568;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                width: 18px;
+                            }
+
+                            Text {
+                                text: dbg-visible ? "Debug ▲" : "Debug";
+                                color: dbg-visible ? #7aa2d4 : #4a5568;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 4px;
+                        background: open-touch.has-hover ? #2a3d5c : #1e2d45;
+                        animate background { duration: 80ms; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Open WAD…";
+                                color: #c8d0dc;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        open-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                open-wad();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 4px;
+                    }
+                }
+            }
+
+            // Vertical divider
+        Rectangle {
+                background: #1e2a3a;
+                width: 1px;
+            }
+
+            // ── Content area ──────────────────────────────────────────────────
+        Rectangle {
+                background: #151c28;
+                horizontal-stretch: 1;
+
+                // Loading overlay
+            if loading: Rectangle {
+                    background: #151c28cc;
+                    z: 10;
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Loading…";
+                            color: #7aa2d4;
+                            font-size: 16px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // ── Lumps ─────────────────────────────────────────────────────
+            if current-section == Section.Lumps: VerticalLayout {
+                    SectionHeader {
+                        title: "Lumps";
+                        subtitle: lumps.length > 0 ? (lumps.length + " entries") : "";
+                    }
+
+                    if lumps.length == 0: EmptyState {
+                        message: "Open a WAD file to see its lumps";
+                    }
+
+                    if lumps.length > 0: VerticalLayout {
+                        Rectangle {
+                            background: #0f141f;
+                            height: 24px;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: "#";
+                                    color: #4a5568;
+                                    font-size: 11px;
+                                    width: 60px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: "NAME";
+                                    color: #4a5568;
+                                    font-size: 11px;
+                                    width: 120px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: "SIZE";
+                                    color: #4a5568;
+                                    font-size: 11px;
+                                    width: 100px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: "OFFSET";
+                                    color: #4a5568;
+                                    font-size: 11px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    // ListView virtualises rows — only visible items get widgets.
+                    ListView {
+                            vertical-stretch: 1;
+                            for entry[i] in lumps: LumpTableRow {
+                                data: entry;
+                                even: mod(i, 2) == 0;
+                            }
+                        }
+                    }
+                }
+
+                // ── Textures ──────────────────────────────────────────────────
+            if current-section == Section.Textures: ThumbSection {
+                    section-title: "Textures";
+                    empty-message: "No TEXTURE1/TEXTURE2 lump found";
+                    items: textures;
+                    item-label: "wall textures";
+                    item-clicked(t) => {
+                        detail-item = t;
+                        detail-visible = true;
+                    }
+                }
+
+                // ── Sprites & Patches ─────────────────────────────────────────
+            if current-section == Section.Sprites: ThumbSection {
+                    section-title: "Sprites & Patches";
+                    empty-message: "No sprite or patch lumps found";
+                    items: sprites;
+                    item-label: "images";
+                    item-clicked(t) => {
+                        detail-item = t;
+                        detail-visible = true;
+                    }
+                }
+
+                // ── Flats ─────────────────────────────────────────────────────
+            if current-section == Section.Flats: ThumbSection {
+                    section-title: "Flats";
+                    empty-message: "No F_START/F_END namespace found";
+                    items: flats;
+                    item-label: "floor/ceiling textures";
+                    item-clicked(t) => {
+                        detail-item = t;
+                        detail-visible = true;
+                    }
+                }
+
+                // ── Maps ──────────────────────────────────────────────────────
+            if current-section == Section.Maps: ThumbSection {
+                    section-title: "Maps";
+                    empty-message: "No maps found in this WAD";
+                    items: maps;
+                    item-label: "maps";
+                    item-clicked(t) => {
+                        detail-item = t;
+                        detail-visible = true;
+                    }
+                }
+
+                // ── Detail overlay ──────────────────────────────────────────────
+            if detail-visible: Rectangle {
+                    background: #00000099;
+                    z: 20;
+
+                    // Auto-focus for Escape key capture.
+                    FocusScope {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        init => {
+                            self.focus();
+                        }
+                        key-pressed(e) => {
+                            if e.text == Key.Escape {
+                                detail-visible = false;
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    // Click outside the card to dismiss.
+                    TouchArea {
+                        clicked => {
+                            detail-visible = false;
+                        }
+                    }
+
+                    // Centred detail card.
+                    Rectangle {
+                        background: #1a2234;
+                        border-radius: 10px;
+                        width: 82%;
+                        height: 88%;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+
+                        // Consume clicks so they don't reach the backdrop TouchArea.
+                        TouchArea { }
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+
+                            // Title row + optional dimensions + close button.
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: detail-item.name;
+                                    color: #e8edf4;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+
+                                if detail-item.width > 0: Text {
+                                    text: detail-item.width + "×" + detail-item.height;
+                                    color: #617182;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 6px;
+                                    background: close-touch.has-hover ? #2a3d5c : transparent;
+                                    animate background { duration: 80ms; }
+
+                                    Text {
+                                        text: "×";
+                                        color: #c8d0dc;
+                                        font-size: 20px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    close-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            detail-visible = false;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Image — fills all remaining space.
+                            Image {
+                                source: detail-item.image;
+                                image-fit: contain;
+                                image-rendering: pixelated;
+                                vertical-stretch: 1;
+                            }
+
+                            // Meta line (e.g. "476 linedefs · 389 vertices" for maps).
+                            if detail-item.meta != "": Text {
+                                text: detail-item.meta;
+                                color: #617182;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        } // end HorizontalLayout
+
+    // Debug status bar ─────────────────────────────────────────────────────
+    if dbg-visible: Rectangle {
+            background: #070c14;
+            height: 26px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 20px;
+                Text {
+                    text: dbg-mode;
+                    color: dbg-mode == "DEBUG" ? #e8923e : #5dba52;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: dbg-fps;
+                    color: #7aa2d4;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: dbg-mem;
+                    color: #7aa2d4;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+    } // end VerticalLayout
+}
